@@ -26,7 +26,10 @@ object ModuleScope {
     fun isKnown(): Boolean = scoped.isNotEmpty()
 
     /** Absolute log path for a scoped package on the primary external volume. */
-    fun logPathFor(packageName: String): String =
+    fun logPathFor(
+        packageName: String,
+        fileName: String = HookEventCodec.FILE_NAME
+    ): String =
         ShizukuShell.EXTERNAL_DATA_ROOT + "/" + packageName + "/files/" +
-            HookEventCodec.DIRECTORY_NAME + "/" + HookEventCodec.FILE_NAME
+            HookEventCodec.DIRECTORY_NAME + "/" + fileName
 }

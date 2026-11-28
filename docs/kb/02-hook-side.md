@@ -122,6 +122,38 @@ Parcelable / Serializable 故意跳过：读它们会执行任意应用代码，
 - `App.attachBaseContext` 先 `ShizukuProvider.disableAutomaticSuiInitialization()`（`App.kt:15`），所以必须在 `onCreate` 自己 `rikka.sui.Sui.init(packageName)`（`:26`）。漏了它 `checkSelfPermission()` 永远 denied，表现是「有日志文件但界面永远 0 条」。
 - `ModuleScope.isKnown()` 目前**无调用方**（`ModuleScope.kt:26`）；读侧直接用 `packages().isEmpty()`（见 03）。
 
+## 5.5 onResume hook 与失败可观测性（本轮新增）
+
+### 三个 hook 各自的布尔
+
+原实现只有一个 `activityHooked` 布尔，它一旦置 true，后续任何 hook 都会被跳过——加第二个
+hook 类会**永不安装**且无任何提示。现在拆成：
+
+| 标志 | 覆盖 | 失败后果 |
+|---|---|---|
+| `activityHooked` | `onCreate` + `onNewIntent` | 该进程完全无记录（原有行为） |
+| `resumeHooked` | `onResume` | 只少"回到前台"事件，冷启动记录不受影响；失败走 `reportFailure` |
+
+### create/resume 去重
+
+`onCreate` 之后必然紧跟同一个实例的 `onResume`。`lastCreated` 记住刚记过的实例，
+`onActivityResumed` 用**引用比较**（`===`）认出来就丢弃这一次 resume 并把 `lastCreated` 清空：
+冷启动只产生一行，而从后台回来（同一实例、但相隔很久的重入）仍会被记为 `RESUMED`。
+用类名比较会把「同一 Activity 的第二次启动」也吞掉，所以必须比实例。
+
+### 失败写盘
+
+`HookErrorLog` 把失败写进同目录的 `error.log`（`HookErrorCodec` 编解码，纯函数有测试）：
+
+| 触发点 | 记录的 reason |
+|---|---|
+| `onResume` hook 安装失败 | `hook onResume: <message>` |
+| `events.log` 写入被拒（`append` 返回 false） | `events.log write rejected` |
+| `record()` 外层异常 | `record <wire>: <message>` |
+
+写入**不能**反过来拖累宿主：`reportFailure` 自己整个包在 try/catch 里，且没有 context 时直接返回。
+模块侧用 `HookEventReader.readErrors()` 读回，见 `03-read-path-shizuku.md`。
+
 ## 6. 扩展点与坑
 
 | 要做什么 | 改哪 | 连带影响 |

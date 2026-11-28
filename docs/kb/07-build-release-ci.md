@@ -144,4 +144,24 @@ aapt dump badging app/build/outputs/apk/debug/app-debug.apk | head -1
 - **daemon JVM**：`gradle-daemon-jvm.properties:12` 要 21、CI 只装 17（release.yml:82-86）；Gradle 按 :2-11 的 foojay URL 现取 21，网络一收紧就卡在 daemon 启动前。
 - **shrinkResources**："按字符串取资源"可能被裁；`DangerousPackages` 写成 Kotlin 数据而非 asset，正是怕被裁后**静默失去保护**（DangerousPackages.kt:33-40）。
 
+## 本机构建（实测）
+
+`local.properties` **不在仓库里**（已 gitignore），本机需要自己写一行：
+
+```properties
+sdk.dir=A:\\AndroidSDK
+```
+
+- SDK 装在 `A:\AndroidSDK`，其中 `platforms` 里有 `android-37.0`/`android-37.1`，满足
+  `compileSdk { release(37) }`。
+- Gradle wrapper 需要 **JVM 21**（`gradle/gradle-daemon-jvm.properties: toolchainVersion=21`），
+  而本机 `JAVA_HOME` 默认是 17，所以要显式覆盖：
+  ```powershell
+  $env:JAVA_HOME='A:\jdk-21.0.12.1+1'
+  .\gradlew.bat :app:testDebugUnitTest --console=plain
+  ```
+- 首次运行 wrapper 会去 `services.gradle.org` 下载 9.4.1（约 138 MB）。国内直连会 10 秒超时，
+  需要走代理：`Invoke-WebRequest -Proxy http://127.0.0.1:10808` 下到
+  `%USERPROFILE%\.gradle\wrapper\dists\gradle-9.4.1-bin\<hash>\gradle-9.4.1-bin.zip` 后即可离线。
+
 交叉主题：hook 入口与生命周期见 04；测试执行见 08-tests.md。

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.activity.manager.ActivityRecord
 import com.activity.manager.AppInfoResolver
+import com.activity.manager.Diagnostics
 import com.activity.manager.MonitorFilters
 import com.activity.manager.PackageGroup
 import com.activity.manager.RiskLevel
@@ -102,7 +105,18 @@ fun ActivityMonitorScreen(
     onSelectPackage: (List<String>) -> Unit,
     onDisableSelected: () -> Unit,
     onConfirmDisable: () -> Unit,
-    onDismissDisable: () -> Unit
+    onDismissDisable: () -> Unit,
+    // filter panel
+    onOpenFilterPanel: () -> Unit,
+    onCloseFilterPanel: () -> Unit,
+    onPackageQueryChange: (String) -> Unit,
+    onTogglePackageFilter: (String) -> Unit,
+    onClearPackageFilter: () -> Unit,
+    onSetActivityPrefix: (String) -> Unit,
+    onClearFilters: () -> Unit,
+    // diagnostics
+    onOpenDiagnostics: () -> Unit,
+    onCloseDiagnostics: () -> Unit
 ) {
     // Keyed on the inputs: `records` is a plain parameter (not a State), so an unkeyed
     // remember{} would capture the initial empty list and never recompute — a bug this screen
@@ -178,6 +192,9 @@ fun ActivityMonitorScreen(
                                 }
                             }
                         )
+                        IconButton(onClick = onOpenDiagnostics) {
+                            Icon(Icons.Filled.Info, contentDescription = "诊断")
+                        }
                         IconButton(onClick = onExport) {
                             Icon(Icons.Filled.Share, contentDescription = "导出报告")
                         }
@@ -227,9 +244,13 @@ fun ActivityMonitorScreen(
                 timeWindow = ui.timeWindow,
                 excludeSystem = ui.excludeSystem,
                 groupByPackage = ui.groupByPackage,
+                packageFilterCount = ui.packages.size,
+                hasFilters = ui.hasFilters,
                 onTimeWindowChange = onTimeWindowChange,
                 onToggleExcludeSystem = onToggleExcludeSystem,
-                onToggleGrouping = onToggleGrouping
+                onToggleGrouping = onToggleGrouping,
+                onOpenPackageFilter = onOpenFilterPanel,
+                onClearFilters = onClearFilters
             )
 
             // One banner for whichever condition blocks reading, so the cause is never hidden.
@@ -251,8 +272,16 @@ fun ActivityMonitorScreen(
             }
 
             Text(
-                text = "${visible.size} activities" +
-                    if (visible.size != ui.records.size) " (filtered from ${ui.records.size})" else "",
+                // Parenthesised: an unbracketed trailing `else "" + …` would attach the
+                // archive suffix to the else-branch only, i.e. it would vanish whenever a
+                // filter was active.
+                text = listOfNotNull(
+                    "${visible.size} activities",
+                    if (visible.size != ui.records.size) "(filtered from ${ui.records.size})" else null,
+                    // Archived rows outlive the on-disk logs, which is worth saying: the user
+                    // may otherwise wonder why 清空 did not reduce the count.
+                    if (ui.archived) "· 含本地历史 ${ui.archiveSize}" else null
+                ).joinToString(" "),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
@@ -330,6 +359,24 @@ fun ActivityMonitorScreen(
             onDismiss = onDismissDisable
         )
     }
+
+    ui.filterPanel?.let { panel ->
+        PackageFilterDialog(
+            panel = panel,
+            selected = ui.packages,
+            activityPrefix = ui.activityPrefix,
+            appInfo = appInfo,
+            onPackageQueryChange = onPackageQueryChange,
+            onTogglePackage = onTogglePackageFilter,
+            onClearPackages = onClearPackageFilter,
+            onSelectActivity = onSetActivityPrefix,
+            onDismiss = onCloseFilterPanel
+        )
+    }
+
+    ui.diagnostics?.let { report ->
+        DiagnosticsDialog(report = report, onDismiss = onCloseDiagnostics)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -338,9 +385,13 @@ private fun FilterBar(
     timeWindow: TimeWindow,
     excludeSystem: Boolean,
     groupByPackage: Boolean,
+    packageFilterCount: Int,
+    hasFilters: Boolean,
     onTimeWindowChange: (TimeWindow) -> Unit,
     onToggleExcludeSystem: () -> Unit,
-    onToggleGrouping: () -> Unit
+    onToggleGrouping: () -> Unit,
+    onOpenPackageFilter: () -> Unit,
+    onClearFilters: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -350,7 +401,7 @@ private fun FilterBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Only the compact window set lives inline; anything longer would push the list away.
-        listOf(TimeWindow.ALL, TimeWindow.ONE_HOUR, TimeWindow.TODAY).forEach { window ->
+        listOf(TimeWindow.ALL, TimeWindow.FIVE_MINUTES, TimeWindow.ONE_HOUR, TimeWindow.TODAY).forEach { window ->
             FilterChip(
                 selected = timeWindow == window,
                 onClick = { onTimeWindowChange(window) },
@@ -367,6 +418,28 @@ private fun FilterBar(
             onClick = onToggleGrouping,
             label = { Text("分组", fontSize = 11.sp) }
         )
+        // The package filter is a panel rather than a chip: there can be dozens of packages,
+        // and a chip row would bury the list.
+        FilterChip(
+            selected = packageFilterCount > 0,
+            onClick = onOpenPackageFilter,
+            label = {
+                Text(
+                    if (packageFilterCount > 0) "包 $packageFilterCount" else "包",
+                    fontSize = 11.sp
+                )
+            }
+        )
+        if (hasFilters) {
+            Text(
+                text = "清除",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .combinedClickableCompat(onClick = onClearFilters)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            )
+        }
     }
 }
 
@@ -532,7 +605,7 @@ fun ActivityItem(
             // Second line only when the hook actually captured something, so ordinary rows
             // stay one line tall.
             val subtitle = listOfNotNull(
-                if (record.isNewIntent) "新 Intent" else null,
+                record.kindLabel,
                 record.caller?.let { "← " + it },
                 record.intentAction?.let { it.substringAfterLast('.') }
             ).joinToString(" · ")
@@ -660,3 +733,183 @@ private fun Modifier.combinedClickableCompat(onClick: () -> Unit): Modifier =
     this.combinedClickable(onClick = onClick)
 
 private const val MAX_DIALOG_ITEMS = 6
+
+
+/**
+ * Package / activity narrowing panel.
+ *
+ * Opened from the 包 chip; the candidate lists are computed when it opens (see
+ * ActivityMonitorViewModel.openFilterPanel) so typing in it never re-walks the record list.
+ */
+@Composable
+private fun PackageFilterDialog(
+    panel: FilterPanelState,
+    selected: Set<String>,
+    activityPrefix: String,
+    appInfo: (String) -> AppInfoResolver.AppInfo,
+    onPackageQueryChange: (String) -> Unit,
+    onTogglePackage: (String) -> Unit,
+    onClearPackages: () -> Unit,
+    onSelectActivity: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+        dismissButton = {
+            TextButton(onClick = onClearPackages, enabled = selected.isNotEmpty()) { Text("清空包") }
+        },
+        title = { Text(if (selected.isEmpty()) "按包筛选" else "按包筛选（已选 " + selected.size + "）") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = panel.packageQuery,
+                    onValueChange = onPackageQueryChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("过滤包名...") },
+                    singleLine = true
+                )
+                if (panel.visiblePackages.isEmpty()) {
+                    Text(
+                        text = "没有匹配的包",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = DIALOG_LIST_MAX_HEIGHT)) {
+                    items(panel.visiblePackages, key = { it }) { pkg ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickableCompat(onClick = { onTogglePackage(pkg) })
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = pkg in selected, onCheckedChange = { onTogglePackage(pkg) })
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = appInfo(pkg).label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = pkg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                if (panel.activities.isNotEmpty()) {
+                    Text(
+                        text = "按 Activity 前缀（点一下筛选，再点取消）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = DIALOG_LIST_MAX_HEIGHT / 2)) {
+                        items(panel.activities, key = { it }) { cls ->
+                            Text(
+                                text = (if (cls == activityPrefix) "✓ " else "") + cls,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = if (cls == activityPrefix) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickableCompat(onClick = { onSelectActivity(cls) })
+                                    .padding(vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+/**
+ * Diagnostics: which scoped apps are silent, and what the hook reported.
+ *
+ * "This app shows nothing" had three possible causes — no launch, hook not installed, write
+ * rejected — that all looked identical; this dialog separates them.
+ */
+@Composable
+private fun DiagnosticsDialog(report: Diagnostics.Report, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        title = { Text(if (report.ok) "诊断：一切正常" else "诊断：发现问题") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Text(
+                        text = buildString {
+                            append("作用域 ").append(report.packages.size).append(" 个应用")
+                            append("，无记录 ").append(report.silent.size).append(" 个")
+                            append("，报告错误 ").append(report.totalErrors).append(" 条")
+                            if (!report.scopeKnown) {
+                                append("\n作用域未知：LSPosed 服务尚未绑定，请确认模块已启用。")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                items(report.packages, key = { it.packageName }) { status ->
+                    Column {
+                        Text(
+                            text = status.packageName,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append(if (status.hasLog) "有日志" else "无日志")
+                                append(" · ").append(status.recordCount).append(" 条记录")
+                                if (status.isSilent) append(" · 可能未生效")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (status.isSilent) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        status.errors.take(MAX_DIAGNOSTIC_ERRORS).forEach { error ->
+                            Text(
+                                text = "⚠ " + error.reason,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (status.errors.size > MAX_DIAGNOSTIC_ERRORS) {
+                            Text(
+                                text = "…还有 " + (status.errors.size - MAX_DIAGNOSTIC_ERRORS) + " 条",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+private val DIALOG_LIST_MAX_HEIGHT = 240.dp
+private const val MAX_DIAGNOSTIC_ERRORS = 3

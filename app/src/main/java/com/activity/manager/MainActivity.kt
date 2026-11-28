@@ -102,7 +102,16 @@ class MainActivity : ComponentActivity() {
                         onSelectPackage = { keys -> viewModel.selectPackage(keys) },
                         onDisableSelected = viewModel::disableSelected,
                         onConfirmDisable = viewModel::confirmPending,
-                        onDismissDisable = viewModel::dismissPending
+                        onDismissDisable = viewModel::dismissPending,
+                        onOpenFilterPanel = viewModel::openFilterPanel,
+                        onCloseFilterPanel = viewModel::closeFilterPanel,
+                        onPackageQueryChange = viewModel::setPackageQuery,
+                        onTogglePackageFilter = viewModel::togglePackageFilter,
+                        onClearPackageFilter = viewModel::clearPackageFilter,
+                        onSetActivityPrefix = viewModel::setActivityPrefix,
+                        onClearFilters = viewModel::clearFilters,
+                        onOpenDiagnostics = viewModel::openDiagnostics,
+                        onCloseDiagnostics = viewModel::closeDiagnostics
                     )
                 }
             }

@@ -12,7 +12,17 @@ enum class HookEventKind(val wire: String) {
      * `singleInstance` activities are reused instead of recreated, so launching such an app a
      * second time produced no record at all.
      */
-    NEW_INTENT("n");
+    NEW_INTENT("n"),
+
+    /**
+     * `Activity.onResume` — the instance came to the foreground.
+     *
+     * Fires on every return to an Activity (back navigation, app switch, screen unlock), which
+     * is the signal "the user actually started using it", unlike `onCreate` which only reports
+     * cold starts. A resume that directly follows a create of the same class is suppressed by
+     * the hook so a cold launch still produces one row, not two.
+     */
+    RESUMED("r");
 
     companion object {
         fun fromWire(value: String): HookEventKind? = entries.firstOrNull { it.wire == value }

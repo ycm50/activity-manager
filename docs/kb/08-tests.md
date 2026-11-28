@@ -76,4 +76,20 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 
 现成注入点：`ComponentDisabler(shell)`(ComponentDisabler.kt:16)、`ComponentStateChecker(shell)`(:15)、`HookEventReader(shell)`(HookEventReader.kt:16)、`RoleResolver(shell)`(RoleResolver.kt:21)。但 `ShizukuShell` 是**具体类不是接口**且 `run` 为 `suspend`——要 fake 需先抽接口并引入 `kotlinx-coroutines-test`（当前依赖里没有，libs.versions.toml:39 只有 junit）。
 
+## 七、本轮新增的测试类
+
+| 测试类 | 覆盖的隐式契约 |
+|---|---|
+| `SensitiveUriTest` | 只对**敏感参数名**打码，非敏感值、参数顺序、scheme/authority/path 一字不动；`?flag` 无值不处理；null/空串原样返回；query 与 fragment 都处理 |
+| `HookErrorCodecTest` | 三列格式；reason 截断到 120 字符加省略号；reason 里的 `|`/`\n` 被清洗因此**一行进一行出**；坏行整行丢弃 |
+| `RecordArchiveTest` | 合并按行文本去重、按行内时间戳倒序、超上限**丢最旧**；不可解析行永不入库；无新增且未超限时**返回原列表引用**（刷新热路径不重建） |
+| `DiagnosticsTest` | "静默包"=无日志+无记录+无错误；只有错误的包不算静默；作用域未知要单独标记（不能当成"全部静默"）；作用域外的证据包也要出现；每包错误按新→旧 |
+| `ActivityRecordKindTest` | 冷启动 `kindLabel == null`（否则每行都长徽标）；`RESUMED`/`NEW_INTENT` 有文案；`caller` 优先 `launchedFromPackage`，空白串要落到 `referrer` |
+| `FilterPanelStateTest` | 空 query 显示全部候选包；query 大小写不敏感；`hasFilters` 只看收敛条件（`archived` 不算）；`packages = emptySet()` 必须等于"不限" |
+
+另在既有测试里补了三条：`HookEventCodecTest` 的 `et=r` 往返、未知 wire 值回落 `CREATED`、
+以及 `resumedKindRoundTripsWithoutBreakingOlderReaders` 断言第三列仍是类名。
+
+> 当前全量：**158 个 `@Test`**，`:app:testDebugUnitTest` 全绿。
+
 交叉主题：版本号与发布流程见 07-build-release-ci.md。

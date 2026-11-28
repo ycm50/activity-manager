@@ -31,6 +31,19 @@ data class ActivityRecord(
     val isNewIntent: Boolean get() = kind == HookEventKind.NEW_INTENT
 
     /**
+     * Short label for the event kind, or null for a plain cold start.
+     *
+     * A cold start is the default and needs no badge; the two other kinds exist precisely to
+     * say "this row is not what you think a launch looks like".
+     */
+    val kindLabel: String?
+        get() = when (kind) {
+            HookEventKind.CREATED -> null
+            HookEventKind.NEW_INTENT -> "新 Intent"
+            HookEventKind.RESUMED -> "回到前台"
+        }
+
+    /**
      * Who started this activity, when the platform told us.
      *
      * `launchedFromPackage` is authoritative but is frequently null on Android 16+ because the

@@ -16,7 +16,17 @@
 | [05-disable-and-safety.md](./05-disable-and-safety.md) | 禁用/恢复的完整时序、危险组件三档守卫、动态角色探测、禁用历史 | 改 `ComponentDisabler` / 加危险规则 |
 | [06-event-format.md](./06-event-format.md) | 事件行的字节级格式、转义表、加字段的兼容做法 | 动 `HookEventCodec` / `HookExtras`（**必读**） |
 | [07-build-release-ci.md](./07-build-release-ci.md) | 依赖版本、SDK、版本号注入、签名、R8、GitHub Actions 发布 | 出包 / 改版本号 / 改包名 |
-| [08-tests.md](./08-tests.md) | 13 个 JVM 单测覆盖什么、真机验证清单、新增功能该在哪层加测试 | 提交前 |
+| [08-tests.md](./08-tests.md) | 19 个 JVM 单测覆盖什么、真机验证清单、新增功能该在哪层加测试 | 提交前 |
+
+## 本轮新增能力的入口
+
+| 能力 | 从哪看起 |
+|---|---|
+| 本地历史归档（清空 / 移出作用域不再抹掉历史） | [01-architecture.md](./01-architecture.md) 的「已落地的三条新链路」 + `RecordArchive` |
+| 诊断面板（为什么这个应用一条记录都没有） | [03-read-path-shizuku.md](./03-read-path-shizuku.md) 第 6 节 + [02-hook-side.md](./02-hook-side.md) 第 5.5 节 |
+| 敏感 URI 打码 | [02-hook-side.md](./02-hook-side.md) 第 5.5 节 + `SensitiveUri` |
+| 按包 / Activity 筛选面板、5 分钟窗口、刷新节流 | [04-ui-and-state.md](./04-ui-and-state.md) 第 11.5 节 |
+| `onResume` 事件与 create/resume 去重 | [02-hook-side.md](./02-hook-side.md) 第 5.5 节 + [06-event-format.md](./06-event-format.md) |
 
 ## 仓库里已有的两份一手材料
 

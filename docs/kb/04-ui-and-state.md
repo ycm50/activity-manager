@@ -51,7 +51,7 @@
 | 方法 | 数据流 | 位置 |
 |---|---|---|
 | `setQuery/setTimeWindow/toggleExcludeSystem/toggleGrouping/toggleExpanded` | 纯 `copy`，无 IO | `ActivityMonitorViewModel.kt:83-104` |
-| `togglePackageFilter / clearFilters` | 已实现但**未接线** | `:106-121` |
+| `togglePackageFilter / clearFilters` | **已接线**：FilterBar 的「包」chip 打开 `PackageFilterDialog`，`清除` 走 `clearFilters` | `:138-161` |
 | `refresh` | 见 §2 | `:130-140` |
 | `clearRecords` | `reader.clearAll()` → **先**清空 `records` → 按 `count/isComplete` 组消息，目录名经 `HookDirectoryLabel.of` 缩写 | `:142-168` |
 | `export` | `exporter.export(newestFirst(state.records))`，**全量、忽略筛选** | `:170-182` |
@@ -66,7 +66,7 @@
 ## 6. 协程 / 线程 / 生命周期 / 旋转 / 节流
 
 - 所有异步都在 `viewModelScope`（`:131,143,171,252,282,377,458,502`）：旋转不取消，Activity 真正销毁才取消；阻塞 IO 下沉在 `ShizukuShell.run` 与 `ReportExporter.export`（`ReportExporter.kt:33`）。授权弹窗协程在 `activity.lifecycleScope`，5s 超时转 Sui（`ShizukuPermissionController.kt:106,147,196`）。
-- **没有节流**：`refresh()` 无 `loading` 守卫，全仓无 `debounce/throttle/distinctUntilChanged`，连点 FAB 会并发多条 `find`；要加就在入口 `if (state.loading) return`。
+- **已加节流**：`refresh()` 入口有 `if (state.loading) return`，在途刷新直接忽略（连点 FAB 不会再并发多条 `find`）。仍**没有** debounce：搜索只是纯内存过滤，不需要。
 - 搜索无防抖但不做 IO；无筛选条件时 `MonitorFilters.apply` 直接返回入参（`MonitorFilters.kt:75-79`）。
 - 旋转后保留 `records/query/selected/pending/history/busy/synced`（`MonitorUiState.kt:9-15`）；不保留 `showHistory`（`MainActivity.kt:49`）。
 
@@ -105,6 +105,20 @@
 
 配套约定：`SimpleDateFormat` 用 `remember { }` 建一次、`remember(timestamp)` 只算一次（`ActivityMonitorScreen.kt:481-482`）；列表 key 用业务标识（`it.key` `:302`、组头 `group:+pkg` `:394`、历史 `it.id`），下标做 key 会滚动跳动、diff 失效（`开发经验总结.md:325-328`）。
 
+## 11.5 筛选面板与诊断（本轮新增）
+
+| 交互 | 入口 | 状态 | 说明 |
+|---|---|---|---|
+| 按包筛选 | FilterBar「包 N」chip → `PackageFilterDialog` | `MonitorUiState.filterPanel` / `packages` | 候选包与 Activity 列表在**打开面板时**算一次（`openFilterPanel`），打字只过滤 `visiblePackages` |
+| Activity 前缀 | 面板下半部分点一行 | `activityPrefix` | 再点一次取消 |
+| 清除筛选 | 有筛选时 FilterBar 出现「清除」 | `clearFilters()` | 同时关闭面板 |
+| 5 分钟窗口 | FilterBar 第二个 chip | `TimeWindow.FIVE_MINUTES` | 枚举与 `since()` 早已实现，只是没出 chip |
+| 诊断 | 顶栏 ⓘ | `diagnostics` / `diagnosticsLoading` | 两次特权往返，按需触发；结果 `Diagnostics.Report` |
+| 本地历史标记 | 计数行 | `archived` / `archiveSize` | 归档条数多于在线条数时显示「含本地历史 N」 |
+
+> `MonitorUiState.hasFilters` 只看**收敛条件**（query/时间窗/包/前缀/排除系统），
+> `archived`、`archiveSize` 不算筛选——否则一开历史就会误显示「清除」。
+
 ## 12. 扩展点：改哪里
 
 **新增筛选项**（如「只看新 Intent」）四处一起改：① `MonitorFilter` 加字段并**带默认值**（`MonitorFilters.kt:40-49`），否则测试里多处构造点全要动；② `MonitorFilters.apply` 的短路条件与 `filter {}` 各加一条（`:75-87`）并补测试；③ `MonitorUiState` 加字段并在 `filter` getter 透传（`MonitorUiState.kt:16-45`）；④ VM 加 `toggleXxx()`（照 `:91-93`）+ `MainActivity` 传参（`MainActivity.kt:92-93`）+ Screen 形参与 `FilterBar` chip（`ActivityMonitorScreen.kt:91,226-233,337-371`）。
@@ -114,7 +128,8 @@
 ## 13. 已知隐式契约与坑
 
 1. `emit` 是 `tryEmit` + `extraBufferCapacity = 8`、无 replay（`ActivityMonitorViewModel.kt:72-73,512-514`）：Activity 不可见时消息丢失。
-2. `clearRecords` **先清空 UI 再看结果**（`:145`）：清除失败时列表显示为空，需手动刷新。
+2. `clearRecords` **已改为诚实清空**：先执行删除，只有 `result.isComplete` 时才清列表并清归档；
+   部分失败时保留列表并如实报告残留目录数（原实现先清 UI，失败后界面假空）。
 3. 导出与批量禁用都基于全量 `state.records` 而非 `visible`（`:172`、`:240-242`）：搜索词不影响导出内容与选中解析。
 4. 刷新后旧 key 可能失效，`disableSelected` 走「已不在列表中，请刷新后再试」（`:244-247`），而非禁用错对象。
 5. `remember` 依赖 `List` 结构相等，内容相同的两次刷新不移动 `now`（`ActivityMonitorScreen.kt:110`）。

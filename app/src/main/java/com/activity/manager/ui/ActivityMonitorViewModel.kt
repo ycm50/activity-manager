@@ -13,11 +13,16 @@ import com.activity.manager.AppInfoResolver
 import com.activity.manager.ComponentDisabler
 import com.activity.manager.ComponentStateChecker
 import com.activity.manager.DangerousComponentPolicy
+import com.activity.manager.Diagnostics
 import com.activity.manager.DisableHistoryEntry
 import com.activity.manager.DisableHistoryStore
 import com.activity.manager.DisableTarget
 import com.activity.manager.HookDirectoryLabel
+import com.activity.manager.HookEventCodec
 import com.activity.manager.HookEventReader
+import com.activity.manager.MonitorFilters
+import com.activity.manager.ModuleScope
+import com.activity.manager.RecordStore
 import com.activity.manager.RiskLevel
 import com.activity.manager.RecordsRepository
 import com.activity.manager.ReportExporter
@@ -50,6 +55,7 @@ class ActivityMonitorViewModel(application: Application) : AndroidViewModel(appl
     private val historyStore = DisableHistoryStore(application)
     private val exporter = ReportExporter(application)
     private val appInfoResolver = AppInfoResolver(application)
+    private val archive = RecordStore(application)
 
     /**
      * Role holders, resolved at most once per process.
@@ -64,7 +70,8 @@ class ActivityMonitorViewModel(application: Application) : AndroidViewModel(appl
     var state by mutableStateOf(
         MonitorUiState(
             history = historyStore.all(),
-            synced = historyStore.lastSyncedAt() != null
+            synced = historyStore.lastSyncedAt() != null,
+            archiveSize = archive.size()
         )
     )
         private set
@@ -103,6 +110,33 @@ class ActivityMonitorViewModel(application: Application) : AndroidViewModel(appl
         )
     }
 
+    // ── filter panel ───────────────────────────────────────────────────────────
+
+    /**
+     * Opens the package / activity panel.
+     *
+     * The candidate lists are built here, once: both walk the whole record list, and rebuilding
+     * them on every keystroke inside the panel would make typing feel laggy on a long list.
+     */
+    fun openFilterPanel() {
+        state = state.copy(
+            filterPanel = FilterPanelState(
+                packages = MonitorFilters.packagesOf(state.records),
+                activities = MonitorFilters.activitiesOf(state.records)
+            )
+        )
+    }
+
+    fun closeFilterPanel() {
+        state = state.copy(filterPanel = null)
+    }
+
+    fun setPackageQuery(value: String) {
+        val panel = state.filterPanel ?: return
+        state = state.copy(filterPanel = panel.copy(packageQuery = value))
+    }
+
+    /** Toggles one package in the filter; the panel stays open so several can be picked. */
     fun togglePackageFilter(packageName: String) {
         val packages = state.packages
         state = state.copy(
@@ -110,14 +144,67 @@ class ActivityMonitorViewModel(application: Application) : AndroidViewModel(appl
         )
     }
 
+    fun clearPackageFilter() {
+        state = state.copy(packages = emptySet())
+    }
+
+    /** Promotes one activity class into the prefix filter (the panel's row action). */
+    fun setActivityPrefix(activityClass: String) {
+        val current = state.activityPrefix
+        state = state.copy(
+            activityPrefix = if (current == activityClass) "" else activityClass
+        )
+    }
+
+    /** 清除筛选：also closes the panel, since nothing is left to narrow by. */
     fun clearFilters() {
         state = state.copy(
             query = "",
             timeWindow = TimeWindow.ALL,
             packages = emptySet(),
             activityPrefix = "",
-            excludeSystem = false
+            excludeSystem = false,
+            filterPanel = null
         )
+    }
+
+    // ── diagnostics ────────────────────────────────────────────────────────────
+
+    /**
+     * Builds the diagnostics report: which scoped apps are silent, and why.
+     *
+     * Three reads: the scope (already in memory), the list of log directories that exist, and
+     * the hook's own error log. Deliberately on demand — it costs two privileged round trips
+     * and is only needed when something looks wrong.
+     */
+    fun openDiagnostics() {
+        if (state.diagnosticsLoading) return
+        viewModelScope.launch {
+            state = state.copy(diagnosticsLoading = true)
+            val reason = shell.unavailableReason()
+            val logPackages = if (reason == null) reader.listLogPackages() else emptySet()
+            val errors = if (reason == null) reader.readErrors() else emptyList()
+
+            // An app that only ever wrote an empty log has no events either; union with the
+            // listing so "有日志但 0 条" stays distinguishable from "从没写过".
+            val recordCounts = state.records.groupingBy { it.packageName }.eachCount()
+            val knownLogs = logPackages + recordCounts.keys
+            val report = Diagnostics.build(
+                scope = ModuleScope.packages(),
+                logPackages = knownLogs,
+                recordCounts = recordCounts,
+                errors = errors
+            )
+            state = state.copy(
+                diagnostics = report,
+                diagnosticsLoading = false,
+                errorMessage = reason ?: state.errorMessage
+            )
+        }
+    }
+
+    fun closeDiagnostics() {
+        state = state.copy(diagnostics = null)
     }
 
     /** Icon + label for a package; cached inside [AppInfoResolver]. */
@@ -127,26 +214,69 @@ class ActivityMonitorViewModel(application: Application) : AndroidViewModel(appl
     fun isSystemPackage(packageName: String): Boolean =
         SystemPackages.isLikelySystem(packageName)
 
+    /**
+     * Re-reads every scoped log and merges it into the on-device archive.
+     *
+     * Guarded against re-entry: the FAB has no debounce, so tapping it repeatedly used to
+     * launch one full `find … -exec cat` per tap, all racing each other and each rewriting the
+     * list when it finished. A refresh already in flight is simply ignored.
+     */
     fun refresh() {
+        if (state.loading) return
         viewModelScope.launch {
             state = state.copy(loading = true)
             val result = reader.readScoped()
+
+            // Live lines and archived lines are the same format, so one merge covers both:
+            // a package that left the scope, or a log the user cleared by hand, no longer
+            // erases its history from the list.
+            val lines = archive.append(result.parsed.map { it.raw })
+
             state = state.copy(
-                records = HookEventReader.toRecords(result.parsed),
+                records = HookEventReader.toRecords(HookEventReader.dedupe(HookEventCodec.parse(
+                    lines.joinToString("\n", postfix = "\n")
+                ))),
                 errorMessage = result.error,
-                loading = false
+                loading = false,
+                archiveSize = lines.size,
+                archived = lines.size > result.parsed.size
             )
         }
     }
 
+    /**
+     * 清空：deletes the hook logs on disk **and** the local archive.
+     *
+     * The list is only cleared once the deletion is confirmed to have happened. The previous
+     * version emptied the UI first and then reported the outcome, so a failed clear left the
+     * screen showing "no records" while every file was still there — the user had to guess
+     * that a refresh would bring them back.
+     */
     fun clearRecords() {
         viewModelScope.launch {
+            state = state.copy(loading = true)
             val result = reader.clearAll()
-            state = state.copy(records = emptyList())
 
             if (result.count == 0 && result.isComplete) {
+                state = state.copy(loading = false)
                 emit("没有可清除的记录（未找到 activity_monitor 目录）")
                 return@launch
+            }
+
+            // Only forget history when the on-disk logs are really gone: a partial clear must
+            // not also drop the archive, or the records become unrecoverable.
+            val clearedArchive = result.isComplete && archive.clear()
+
+            if (result.isComplete) {
+                state = state.copy(
+                    records = emptyList(),
+                    loading = false,
+                    archiveSize = 0,
+                    archived = false
+                )
+            } else {
+                // Keep showing what is still known; say plainly that the clear was partial.
+                state = state.copy(loading = false)
             }
 
             val message = buildString {
@@ -161,6 +291,10 @@ class ActivityMonitorViewModel(application: Application) : AndroidViewModel(appl
                 if (result.error != null) {
                     if (isNotEmpty()) append("\n")
                     append("清除未完全成功：").append(result.error)
+                }
+                if (!clearedArchive && result.isComplete) {
+                    if (isNotEmpty()) append("\n")
+                    append("本地历史未能删除，记录仍保留在列表中")
                 }
             }
             emit(message, long = true)

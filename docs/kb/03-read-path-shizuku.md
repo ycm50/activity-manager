@@ -131,7 +131,29 @@ return NOISE_MARKERS.any { t.contains(it, ignoreCase = true) }  // "No such file
 
 `.../Android/data/<pkg>/files/activity_monitor` → `<pkg>/activity_monitor`：以 `MARKER="/files/"`（`HookDirectoryLabel.kt:13`）为切点，前缀最后一段作包名、后缀整体作尾部，任一为空则回退到路径最后两段（`/only/` → `only`），`:21-31`。唯一调用方是「清空」后的 Toast（`ActivityMonitorViewModel.kt:157`），**只影响可读性**，不参与删除判定；契约见 `HookDirectoryLabelTest.kt`。
 
-## 6. 扩展点 / 坑速查
+## 6. 诊断读取（readErrors / listLogPackages）
+
+「某个应用一条记录都没有」原来是不可判的：没启动、hook 没装上、写盘被拒，三种情况在界面上
+长得一模一样。现在读取通道多出两条**只读、按需**的命令：
+
+| 方法 | argv | 用途 |
+|---|---|---|
+| `HookEventReader.listLogPackages()` | `find <EXTERNAL_DATA_ROOT> -maxdepth 5 -type d -name activity_monitor -print` | 哪些包真的存在日志目录（只有"存在"，不读内容） |
+| `HookEventReader.readErrors()` | 同 `readScoped`，但 `-name` 换成 `error.log` | 把 hook 侧失败原因读回来 |
+
+- 两者都复用 `scopedArgs`/`fullTraversalArgs` 的**双策略**（作用域已知就逐包显式路径，
+  未知则全量遍历），因此作用域里被移除、但磁盘上还有日志的包也能被列出来。
+- `readErrors()` 只在 `unavailableReason() == null` 时才执行，否则返回空列表而不是抛异常——
+  诊断本身不能成为新的错误源。
+- `HookEventReader.packageOfLogPath(path)` 从 `…/Android/data/<pkg>/files/activity_monitor`
+  反解包名，是纯函数，有测试。
+- 结果交给 `Diagnostics.build(scope, logPackages, recordCounts, errors)` 归类（纯逻辑），
+  UI 只负责展示；`Diagnostics.Report.silent` 即"作用域内、无日志、无记录、无错误"的包。
+
+> 代价：打开诊断面板 = 两次特权往返（列目录 + 读 error.log）。所以它挂在工具栏的 ⓘ 按钮上
+> **按需触发**，而不是每次 refresh 都跑。
+
+## 7. 扩展点 / 坑速查
 
 | 要做什么 | 改哪 | 连带影响 |
 |---|---|---|

@@ -135,6 +135,34 @@ class HookEventCodecTest {
     }
 
     @Test
+    fun resumedKindRoundTripsWithoutBreakingOlderReaders() {
+        val event = HookEvent(
+            timestamp = 1_700_000_000_000L,
+            packageName = "com.example.app",
+            activityClass = "com.example.app.MainActivity",
+            kind = HookEventKind.RESUMED
+        )
+        val encoded = HookEventCodec.encode(event)
+
+        // One line, and the class name still occupies the third column: an older reader that
+        // only knows 'c'/'n' sees an unknown kind and falls back to CREATED rather than
+        // losing the record.
+        assertEquals(1, encoded.lines().size)
+        assertEquals(
+            "com.example.app.MainActivity",
+            encoded.split(HookEventCodec.SEPARATOR)[2]
+        )
+        assertEquals(event, HookEventCodec.parse(encoded).single().event)
+    }
+
+    @Test
+    fun unknownKindFallsBackToCreated() {
+        // A future kind written by a newer hook must not make the line unreadable.
+        val parsed = HookEventCodec.parse("123|com.a|.B|et=z").single()
+        assertEquals(HookEventKind.CREATED, parsed.event.kind)
+    }
+
+    @Test
     fun legacyThreeColumnLineStillYieldsADefaultEvent() {
         val parsed = HookEventCodec.parse("1700000000000|com.legacy|com.legacy.A").single()
 

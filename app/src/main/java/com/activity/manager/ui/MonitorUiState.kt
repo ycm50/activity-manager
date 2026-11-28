@@ -1,6 +1,7 @@
 package com.activity.manager.ui
 
 import com.activity.manager.ActivityRecord
+import com.activity.manager.Diagnostics
 import com.activity.manager.DisableHistoryEntry
 import com.activity.manager.MonitorFilter
 import com.activity.manager.RiskLevel
@@ -32,6 +33,15 @@ data class MonitorUiState(
     val selected: Set<String> = emptySet(),
     /** Non-null while the disable confirmation dialog is open. */
     val pending: PendingDisable? = null,
+    /** Non-null while the package / activity filter panel is open. */
+    val filterPanel: FilterPanelState? = null,
+    /** Non-null while the diagnostics dialog is open. */
+    val diagnostics: Diagnostics.Report? = null,
+    val diagnosticsLoading: Boolean = false,
+    /** True when the list includes archived lines that are no longer on disk. */
+    val archived: Boolean = false,
+    /** Rows held in the on-device archive, independent of what is currently on disk. */
+    val archiveSize: Int = 0,
     val history: List<DisableHistoryEntry> = emptyList(),
     /** True while a restore / sync / batch operation runs. */
     val busy: Boolean = false,
@@ -45,6 +55,28 @@ data class MonitorUiState(
         get() = MonitorFilter(query, timeWindow, packages, activityPrefix, excludeSystem)
 
     val selectedCount: Int get() = selected.size
+
+    /** True when any filter is narrowing the list; drives the "clear filters" affordance. */
+    val hasFilters: Boolean
+        get() = query.isNotBlank() || timeWindow != TimeWindow.ALL ||
+            packages.isNotEmpty() || activityPrefix.isNotBlank() || excludeSystem
+}
+
+/**
+ * What the package filter panel renders.
+ *
+ * The candidate lists are computed once when the panel opens rather than on every keystroke:
+ * both walk the full record list, and the panel is the only consumer.
+ */
+data class FilterPanelState(
+    val packages: List<String> = emptyList(),
+    val activities: List<String> = emptyList(),
+    /** Substring narrowing the package list itself. */
+    val packageQuery: String = ""
+) {
+    val visiblePackages: List<String>
+        get() = if (packageQuery.isBlank()) packages
+        else packages.filter { it.contains(packageQuery, ignoreCase = true) }
 }
 
 /** One request that is about to be applied. */

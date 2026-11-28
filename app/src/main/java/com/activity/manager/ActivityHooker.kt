@@ -33,6 +33,10 @@ class ActivityHooker : XposedModule() {
     @Volatile
     private var eventLog: HookEventLog? = null
 
+    /** Failure log for the same host app; see [HookErrorCodec]. */
+    @Volatile
+    private var failureLog: HookErrorLog? = null
+
     /**
      * True once the framework methods have been hooked in this process.
      *
@@ -43,6 +47,35 @@ class ActivityHooker : XposedModule() {
      */
     @Volatile
     private var activityHooked = false
+
+    /**
+     * True when the resume hook has been installed.
+     *
+     * Kept separate from [activityHooked] on purpose: a single boolean meant "the framework
+     * classes have been hooked", so a second, independently failing hook (`onResume`) would
+     * have been skipped entirely once the first one succeeded — the failure would be silent.
+     */
+    @Volatile
+    private var resumeHooked = false
+
+    /**
+     * The activity instance whose create/resume pair was just recorded.
+     *
+     * `onCreate` is always followed by `onResume` for the same instance, so recording both
+     * would double every cold start. Only an identity comparison is needed, and it must be
+     * cheap: this runs on the host's main thread.
+     */
+    @Volatile
+    private var lastCreated: Activity? = null
+
+    /**
+     * The host app's context, cached from the first recorded Activity.
+     *
+     * The failure log needs a context but a hook failure can happen before any Activity
+     * exists; in that case there is simply nothing to report to yet.
+     */
+    @Volatile
+    private var lastApplicationContext: android.content.Context? = null
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         log(Log.INFO, TAG, "ActivityMonitor loaded into " + param.processName)
@@ -87,6 +120,62 @@ class ActivityHooker : XposedModule() {
             } catch (e: Throwable) {
                 log(Log.WARN, TAG, "Failed to hook " + pkg + ": " + e.message)
             }
+
+            // Installed separately: if the resume hook is missing on some ROM the create/onNewIntent
+            // hooks above must still work, and the failure is reported through the same channel
+            // instead of taking the whole module down with it.
+            if (!resumeHooked) {
+                try {
+                    val activityClass = Class.forName("android.app.Activity")
+                    hook(activityClass.getDeclaredMethod("onResume")).intercept { chain ->
+                        val activity = chain.thisObject as? Activity
+                        if (activity != null) {
+                            onActivityResumed(activity)
+                        }
+                        chain.proceed()
+                    }
+                    resumeHooked = true
+                    log(Log.INFO, TAG, "Hooked Activity.onResume in " + pkg)
+                } catch (e: Throwable) {
+                    log(Log.WARN, TAG, "Failed to hook onResume in " + pkg + ": " + e.message)
+                    reportFailure(pkg, "hook onResume: " + (e.message ?: e.javaClass.simpleName))
+                }
+            }
+        }
+    }
+
+    /**
+     * Records a resume, unless it is the tail of a cold start that was just recorded.
+     *
+     * Comparing instances (not class names) is what makes this exact: a reused Activity that
+     * comes back from the background is a different instance from the one that was created,
+     * or the same instance long after its create, so neither is suppressed.
+     */
+    private fun onActivityResumed(activity: Activity) {
+        if (activity === lastCreated) {
+            // The create hook already reported this launch; drop the paired resume.
+            lastCreated = null
+            return
+        }
+        record(activity, HookEventKind.RESUMED, activity.intent)
+    }
+
+    /**
+     * Writes why a hook could not be installed or a record could not be stored.
+     *
+     * Best-effort like everything else here: it must never throw. Without it the module is
+     * unobservable from the outside, which is what made "this app shows nothing" impossible
+     * to diagnose without a rooted logcat session.
+     */
+    private fun reportFailure(packageName: String, reason: String) {
+        try {
+            val context = lastApplicationContext ?: return
+            val log = failureLog ?: synchronized(this) {
+                failureLog ?: HookErrorLog(context).also { failureLog = it }
+            }
+            log.append(System.currentTimeMillis(), packageName, reason)
+        } catch (_: Throwable) {
+            // Diagnostics must never be the reason the host app breaks.
         }
     }
 
@@ -96,19 +185,23 @@ class ActivityHooker : XposedModule() {
      * guarded, because a single unexpected `SecurityException` would break the host app.
      */
     private fun record(activity: Activity, kind: HookEventKind, intent: Intent?) {
+        if (kind == HookEventKind.CREATED) lastCreated = activity
         try {
             val app = activity.applicationContext ?: return
+            lastApplicationContext = app
             val log = eventLog ?: synchronized(this) {
                 eventLog ?: HookEventLog(app).also { eventLog = it }
             }
-            log.append(
+            val stored = log.append(
                 HookEvent(
                     timestamp = System.currentTimeMillis(),
                     packageName = app.packageName,
                     activityClass = activity.javaClass.name,
                     kind = kind,
                     intentAction = intent?.action,
-                    intentData = intent?.dataString?.let { clamp(it, MAX_DATA_LENGTH) },
+                    // A deep link routinely carries credentials in its query/fragment; the
+                    // extras digest is masked but this field used to be written verbatim.
+                    intentData = intent?.dataString?.let { SensitiveUri.redact(clamp(it, MAX_DATA_LENGTH)) },
                     referrer = describeReferrer(runCatching { activity.referrer }.getOrNull()),
                     launchedFromPackage = runCatching {
                         activity.launchedFromPackage?.takeIf { it.isNotEmpty() }
@@ -118,8 +211,15 @@ class ActivityHooker : XposedModule() {
                     extrasSummary = describeExtras(intent)
                 )
             )
-        } catch (_: Throwable) {
-            // Never break the host app because of monitoring.
+            if (!stored) {
+                // The write failed (host blocks external storage). Silently dropping it is how
+                // "this app records nothing" used to be undiagnosable.
+                reportFailure(app.packageName, "events.log write rejected")
+            }
+        } catch (t: Throwable) {
+            // Never break the host app because of monitoring — but leave a trace.
+            reportFailure(activity.packageName, "record " + kind.wire + ": " +
+                (t.message ?: t.javaClass.simpleName))
         }
     }
 
@@ -135,7 +235,8 @@ class ActivityHooker : XposedModule() {
             if (uri.scheme == "android-app") {
                 uri.host?.takeIf { it.isNotEmpty() }
             } else {
-                clamp(uri.toString(), MAX_DATA_LENGTH)
+                // A web referrer is the other place a token can arrive from.
+                SensitiveUri.redact(clamp(uri.toString(), MAX_DATA_LENGTH))
             }
         } catch (_: Throwable) {
             null

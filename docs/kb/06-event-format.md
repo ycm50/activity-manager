@@ -175,4 +175,19 @@ for pair in field.split(';'):
 5. `ActivityRecord` 加同名字段（`:14-27`）+ `HookEventReader.toRecords` 补一行映射（`:154-171`）。
 6. UI：`ActivityMonitorScreen` 副标题（`:534-538`）或详情；若参与搜索，看 `MonitorFilters.matches`（`MonitorFilters.kt:91-93`）；若要进导出报告，改 `RecordsRepository.formatReport`（`RecordsRepository.kt:35-48`）。
 
+### 事件类型取值（`et`）
+
+| wire | 枚举 | 含义 | 何时写 |
+|---|---|---|---|
+| （缺省） | `CREATED` | `onCreate` 冷启动 | 默认值，因此不写 `et` 列 |
+| `n` | `NEW_INTENT` | `onNewIntent`，实例被复用 | singleTop/singleTask 二次拉起 |
+| `r` | `RESUMED` | `onResume`，回到前台 | 新建实例的首次 resume 被抑制，只记后续回到前台 |
+
+未知 wire 值（未来新增的类型被旧版读到）由 `HookEventKind.fromWire` 返回 null，`apply` 保持
+`CREATED` 并保留其余字段——**新增类型不会让旧版读崩，也不会丢记录**，由
+`HookEventCodecTest.unknownKindFallsBackToCreated` 钉住。
+
+**新增类型的完整改动清单**：`HookEventKind` 加枚举（选一个未被占用的 wire 字符）→
+`ActivityHooker` 加 hook → `ActivityRecord.kindLabel` 加显示文案 → `HookEventCodecTest` 加往返用例。
+
 **旧日志可读性**：新字段一律默认为 `null`/`0` 并在 `encode` 里「值为 null 就省略」，则旧行解析出来就是默认值——不要为新字段写「缺省即视为某语义」的推断逻辑，否则历史数据会被赋予错误含义。反之，若删字段，只需删 `encode`/`apply` 两处；旧行里的多余键会被 `apply` 的 `other → 忽略` 分支安全吞掉。

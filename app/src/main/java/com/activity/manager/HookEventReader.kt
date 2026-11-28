@@ -21,9 +21,71 @@ class HookEventReader(private val shell: ShizukuShell) {
      * [error] is surfaced by the UI instead of being swallowed: a missing Shizuku grant used
      * to look identical to "no Activity was ever recorded".
      */
-    data class ReadResult(val parsed: List<ParsedHookLine>, val error: String?) {
+    data class ReadResult(
+        val parsed: List<ParsedHookLine>,
+        val error: String?,
+        /**
+         * Packages an `events.log` actually existed for.
+         *
+         * Only meaningful for a scoped read: it comes from a second `find` that lists rather
+         * than cats, and it is what lets the diagnostics panel tell "the hook never ran here"
+         * apart from "nothing was launched".
+         */
+        val logPackages: Set<String> = emptySet()
+    ) {
         val isEmpty: Boolean get() = parsed.isEmpty()
     }
+
+    /**
+     * Diagnostic read: the hook's own failure log, one line per failed write.
+     *
+     * Uses the same scoped-or-global strategy as [readScoped] so a package that was dropped
+     * from the scope still gets its errors reported instead of silently disappearing.
+     */
+    suspend fun readErrors(): List<HookErrorCodec.HookError> {
+        shell.unavailableReason()?.let { return emptyList() }
+        val scoped = ModuleScope.packages()
+        val argv = if (scoped.isEmpty()) fullTraversalArgs(HookErrorCodec.FILE_NAME)
+        else scopedArgs(scoped, HookErrorCodec.FILE_NAME)
+        val result = shell.run(argv)
+        return HookErrorCodec.parse(result.stdout)
+    }
+
+    /**
+     * Packages whose `events.log` exists, without reading their contents.
+     *
+     * A separate listing rather than a side effect of [readScoped]: `cat` output cannot say
+     * which path a line came from, so the "has this app ever written anything" question needs
+     * its own command.
+     */
+    suspend fun listLogPackages(): Set<String> {
+        if (shell.unavailableReason() != null) return emptySet()
+        val result = shell.run(findLogFilesArgs())
+        return ClearOutcome.paths(result.stdout)
+            .mapNotNull { packageOfLogPath(it) }
+            .toSet()
+    }
+
+    /** `/…/Android/data/<pkg>/files/activity_monitor` -> `<pkg>`. */
+    fun packageOfLogPath(path: String): String? {
+        val marker = "/files/" + HookEventCodec.DIRECTORY_NAME
+        val idx = path.indexOf(marker)
+        if (idx <= 0) return null
+        val before = path.substring(0, idx)
+        val pkg = before.substringAfterLast('/')
+        return pkg.ifEmpty { null }
+    }
+
+    /**
+     * Packages that produced an event line in this read.
+     *
+     * Derived from the events themselves rather than from a directory listing: `cat` output
+     * cannot say which file a line came from, and a listing would cost a second privileged
+     * round trip on every refresh. The diagnostics panel only needs to know "did this package
+     * ever write anything", and a line in the output answers that directly.
+     */
+    fun packagesWithEvents(parsed: List<ParsedHookLine>): Set<String> =
+        parsed.map { it.event.packageName }.toSet()
 
     suspend fun readScoped(): ReadResult {
         shell.unavailableReason()?.let { reason ->
@@ -49,26 +111,40 @@ class HookEventReader(private val shell: ShizukuShell) {
         if (!result.hasOutput && error.isNotEmpty()) {
             return ReadResult(emptyList(), error)
         }
-        return ReadResult(dedupe(HookEventCodec.parse(result.stdout)), null)
+        val parsed = dedupe(HookEventCodec.parse(result.stdout))
+        return ReadResult(parsed, null, packagesWithEvents(parsed))
     }
 
     /** Scoped read: one `find` with an explicit path per package. */
-    fun scopedArgs(packages: Collection<String>): Array<String> = buildList {
+    fun scopedArgs(
+        packages: Collection<String>,
+        fileName: String = HookEventCodec.FILE_NAME
+    ): Array<String> = buildList {
         add(ShizukuShell.FIND)
-        packages.forEach { add(ModuleScope.logPathFor(it)) }
+        packages.forEach { add(ModuleScope.logPathFor(it, fileName)) }
         add("-maxdepth"); add("1")
-        add("-type"); add("f"); add("-name"); add(HookEventCodec.FILE_NAME)
+        add("-type"); add("f"); add("-name"); add(fileName)
         add("-exec"); add("cat"); add("{}"); add("+")
     }.toTypedArray()
 
     /** Fallback: traverse the whole external data root when the scope is unknown. */
-    fun fullTraversalArgs(): Array<String> = arrayOf(
+    fun fullTraversalArgs(fileName: String = HookEventCodec.FILE_NAME): Array<String> = arrayOf(
         ShizukuShell.FIND,
         ShizukuShell.EXTERNAL_DATA_ROOT,
         "-maxdepth", "5",
         "-type", "f",
-        "-path", "*/" + HookEventCodec.DIRECTORY_NAME + "/" + HookEventCodec.FILE_NAME,
+        "-path", "*/" + HookEventCodec.DIRECTORY_NAME + "/" + fileName,
         "-exec", "cat", "{}", "+"
+    )
+
+    /** Listing (no `cat`): which hook directories exist right now. */
+    fun findLogFilesArgs(): Array<String> = arrayOf(
+        ShizukuShell.FIND,
+        ShizukuShell.EXTERNAL_DATA_ROOT,
+        "-maxdepth", "5",
+        "-type", "d",
+        "-name", HookEventCodec.DIRECTORY_NAME,
+        "-print"
     )
 
     /**

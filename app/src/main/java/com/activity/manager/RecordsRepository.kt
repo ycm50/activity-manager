@@ -42,7 +42,14 @@ object RecordsRepository {
             sb.append(index + 1).append(". [")
                 .append(df.format(Date(r.timestamp))).append("] ")
                 .append(r.packageName).append('\n')
-            sb.append("   Activity: ").append(r.activityClass).append("\n\n")
+            sb.append("   Activity: ").append(r.activityClass).append('\n')
+            // The report is the only artifact a user keeps, so the fields the UI shows in the
+            // subtitle belong here too — otherwise an exported incident loses its context.
+            r.kindLabel?.let { sb.append("   Event: ").append(it).append('\n') }
+            r.caller?.let { sb.append("   Caller: ").append(it).append('\n') }
+            r.intentAction?.let { sb.append("   Action: ").append(it).append('\n') }
+            r.intentData?.let { sb.append("   Data: ").append(it).append('\n') }
+            sb.append('\n')
         }
         return sb.toString()
     }

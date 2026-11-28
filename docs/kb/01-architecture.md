@@ -81,6 +81,14 @@ Android Xposed 模块（LibXposed API 102 / LSPosed v2.0+），做三件事：
 
 ## 六、扩展点：改什么、影响谁
 
+### 已落地的三条新链路（改这些功能时从这里入手）
+
+| 功能 | 核心文件 | 要点 |
+|---|---|---|
+| 本地历史归档 | `RecordArchive`（纯合并策略）+ `RecordStore`（文件读写）+ `VM.refresh()` | 归档存的是**原始日志行**，与在线读同一格式、同一解析器；`清空` 只有在磁盘删除确认成功后才连同归档一起清 |
+| 诊断面板 | `HookErrorCodec` + `HookErrorLog`（hook 侧写）+ `HookEventReader.readErrors/listLogPackages` + `Diagnostics`（纯分类）+ `DiagnosticsDialog` | 区分「没启动 / hook 没装上 / 写盘被拒」；两次特权往返，挂在 ⓘ 按钮按需触发 |
+| 敏感 URI | `SensitiveUri`（纯函数） | `intentData` 与 web `referrer` 与 extras 一样在**写盘前**打码；`android-app://` 形式本身只取包名 |
+
 | 想做的事 | 主改文件 | 连带必改 | 验证方式 |
 |---|---|---|---|
 | 事件多带一个字段 | `HookExtras`（编码）+ `HookEvent` | `HookEventCodec` 解析、`ActivityRecord`、`HookExtrasTest`/`HookEventCodecTest`、UI 副标题 | JVM 单测 + 真机 |
