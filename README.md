@@ -185,3 +185,34 @@ val appVersionName: String = providers.gradleProperty("appVersionName").orNull ?
 ---
 
 > 开发过程中踩过的坑与真机验证结论，见 [开发经验总结.md](./开发经验总结.md)。
+
+---
+
+## 开发知识库（docs/kb）
+
+面向**后续开发**的内部知识库。库本体 `.kb/kb.sqlite` 随仓库提交，clone 后直接可用
+`kb_search` / `kb_rag` 检索，不需要 Python 与嵌入模型。
+
+| 文档 | 内容 |
+|------|------|
+| [00-index.md](./docs/kb/00-index.md) | 文档地图与检索示例 |
+| [01-architecture.md](./docs/kb/01-architecture.md) | 两进程架构、数据流、分层、线程模型、扩展点速查 |
+| [02-hook-side.md](./docs/kb/02-hook-side.md) | Hook 侧：hook 点、extras 收集、写盘目录与失败处理 |
+| [03-read-path-shizuku.md](./docs/kb/03-read-path-shizuku.md) | Shizuku/Sui 读取通道、成败判定、三种不可用状态 |
+| [04-ui-and-state.md](./docs/kb/04-ui-and-state.md) | Compose 界面、ViewModel 状态机、每个交互的调用链 |
+| [05-disable-and-safety.md](./docs/kb/05-disable-and-safety.md) | 禁用/恢复时序、危险组件三档守卫、角色探测、历史 |
+| [06-event-format.md](./docs/kb/06-event-format.md) | 事件行的字节级格式、转义表、加字段的兼容做法 |
+| [07-build-release-ci.md](./docs/kb/07-build-release-ci.md) | 依赖版本、SDK、版本号注入、签名、R8、CI 发布 |
+| [08-tests.md](./docs/kb/08-tests.md) | 13 个 JVM 单测逐类说明、真机验证、测试落点建议 |
+
+重建（只改 `docs/kb/*.md` 而不重建，库里还是旧内容）：
+
+```powershell
+pwsh -File tools/kb-build.ps1          # 增量
+pwsh -File tools/kb-build.ps1 -Force   # 全量
+pwsh -File tools/kb-build.ps1 -DryRun  # 只看语料清单
+```
+
+> `.kb/` 必须入库；`.kb-rag/`（插件本机状态）已在 `.gitignore` 里忽略；
+> `.gitattributes` 显式声明 `*.sqlite binary`，行尾转换一次库就打不开。
+

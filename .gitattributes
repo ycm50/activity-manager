@@ -1,0 +1,3 @@
+# 知识库是 SQLite 二进制：行尾转换一次就打不开
+*.sqlite binary
+

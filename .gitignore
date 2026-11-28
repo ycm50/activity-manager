@@ -35,3 +35,6 @@ app/build-err.txt
 
 # 探测/验证用的临时脚本（不随项目入库）
 /tmpscripts/
+
+# 开发知识库：库本体 .kb/kb.sqlite 要入库（clone 即可检索），插件的本机状态必须忽略
+.kb-rag/
